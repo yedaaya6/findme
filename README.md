@@ -1,0 +1,134 @@
+# findme
+
+Find every photo you appear in, from a public Google Drive folder or a ZIP/RAR archive, given a
+few reference photos of yourself. Results show up in a local web gallery with a live threshold
+slider, a box around the matched face, links back to Drive, and a ZIP download of the matches.
+
+> Status: v1 in progress. Evaluation numbers on a real hand-labelled set are pending; the
+> numbers below are pipeline benchmarks, not accuracy claims.
+
+## How it works
+
+```
+ImageSource ──bytes──▶ decode (EXIF-rotate, ≤1600 px) ──▶ Embedder ──▶ SQLite cache
+ (Drive / ZIP / RAR / folder)                         (SCRFD + ArcFace)     │
+                                                                           ▼
+            reference photos ──▶ Embedder ──▶ k × 512  ──▶  cosine, max over refs ──▶ gallery
+```
+
+- **Recognition:** InsightFace `buffalo_l` (SCRFD-10G detector + ArcFace R50, 512-d,
+  L2-normalized, cosine similarity). No training in v1. All model code sits behind an
+  `Embedder` interface (`findme/embedder.py`) so a self-trained model can be swapped in and
+  compared on the same eval set.
+- **Sources:** `ImageSource` (`findme/sources/`) lists cheap `ItemRef`s first and fetches bytes
+  on demand, so cached images are never downloaded again.
+  - `DriveFolderSource`: Drive API v3 with an API key (public "anyone with the link" folders),
+    pagination, subfolders, 24 concurrent downloads, exponential backoff with jitter on
+    403-rate-limit/429/5xx. Downloads the `thumbnailLink` at `=s1600` and falls back to
+    `files.get?alt=media` per file.
+  - `ArchiveSource`: ZIP (stdlib) and RAR (`rarfile` + an external tool). Members are read in
+    memory one at a time, never extracted, so archive paths can't escape (no zip-slip). Per-file
+    and total uncompressed sizes are capped on the bytes actually read (zip bombs). Password
+    protected archives give a clear error. `__MACOSX/`, hidden files and non-images are skipped.
+  - A Drive link to a single shared `.zip`/`.rar` file is downloaded and opened as an archive.
+- **Cache:** SQLite keyed by `stable_id` (Drive file id + `modifiedTime` + download variant, or
+  archive SHA-256 + member path) and embedder settings. Stores normalized face boxes and
+  embeddings.
+- **Matching:** each face is scored by its **max** cosine similarity to any reference; a photo's
+  score is its best face. `findme eval` compares this with the similarity to the mean reference
+  embedding (`centroid`) and the mean similarity (`mean`).
+- **No vector index:** brute-force numpy. Matching 16 faces takes < 1 ms; a 512-d matrix product
+  over 50k faces is still milliseconds, so FAISS would add a dependency for nothing.
+
+## Measured so far
+
+| What | Result |
+|---|---|
+| Listing a 674-photo public Drive folder (API key) | ~1.2 s |
+| Scan, originals via `alt=media` (12 MB, 5700×3800 JPEGs), 48 photos, 4-core CPU | 38.5 s (0.8 s/photo, 584 MB downloaded, 213 faces) |
+| Re-run of the same scan (everything cached) | 1.2 s, of which almost all is the Drive listing |
+| `thumbnailLink=s1600` with an API key | pending verification (`scripts/check_thumbnails.py`) |
+
+## Install
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+cp .env.example .env   # then put your Drive API key in .env
+```
+
+The InsightFace weights (~280 MB) download on first use to `~/.insightface`. They are licensed
+for non-commercial research use only.
+
+**RAR support** needs one of these tools on the PATH: `unrar`, `7z`, or `bsdtar`.
+Ubuntu: `sudo apt install unrar` (or `p7zip-full`, `libarchive-tools`). macOS: `brew install
+p7zip` or `brew install libarchive`. Windows: install 7-Zip and add it to PATH.
+
+**Drive API key:** in Google Cloud Console enable the Drive API, create an API key, and restrict it
+to the Drive API. The folder must be shared as "Anyone with the link".
+
+## Usage
+
+```bash
+# scan once (cached), then search with a folder of 3-10 photos of yourself
+findme scan   "https://drive.google.com/drive/folders/<id>"
+findme search "https://drive.google.com/drive/folders/<id>" --ref my_photos/ --zip matches.zip
+findme search event_photos.zip --ref my_photos/ --threshold 0.4 --json matches.json
+
+# web UI on http://127.0.0.1:8000
+findme serve
+
+# check whether Drive serves 1600 px thumbnails for public files with an API key
+findme drive-check "https://drive.google.com/drive/folders/<id>"
+```
+
+Useful options: `--max-side 1600|full` (detector input resolution), `--det-size 640|1024`,
+`--mode auto|thumb|original` (Drive download), `--limit N` (benchmark on a subset).
+
+## Evaluation
+
+```bash
+# labelled set as folders: labelled/me/*.jpg and labelled/not_me/*.jpg
+findme eval labelled/ --ref my_photos/ --out eval_out
+# or any source + a CSV of name,label (1 = me, 0 = not me)
+findme eval photos.zip --ref my_photos/ --labels labels.csv
+# or the "me / not me" clicks from the web UI
+findme eval "https://drive.google.com/drive/folders/<id>" --ref my_photos/ --labels feedback
+# resolution trade-off: small faces in group photos vs download size and speed
+findme eval labelled/ --ref my_photos/ --sides 800,1600,full
+```
+
+The decision being evaluated is per photo ("am I in this photo?"). Photos where no face is
+detected get score −∞, so detector misses count as lost recall. Output in `eval_out/`:
+`report.md`, `report.json`, `pr_curve.png` (one curve per matching strategy) and `scores.png`
+(score distribution of my photos vs. others, with the threshold).
+
+**Threshold rule:** the highest-recall operating point whose precision is at least 0.95 (a
+missed photo is lost, a false match costs one click), placed midway between the weakest
+accepted photo and the next score below it so unseen photos get a margin. If no threshold
+reaches the precision floor, max F1 is used.
+
+Result on the real labelled set: *pending* ("found X of Y photos of me with Z false matches").
+
+## Tests
+
+```bash
+pytest
+```
+
+Unit tests cover archive safety (zip-slip names, size caps, encrypted members, junk files,
+missing RAR backend), Drive URL parsing, pagination and subfolders, thumbnail fallback,
+429 retry, matching strategies, PR/AP math, threshold choice, cache re-runs and the web API.
+
+## Roadmap
+
+1. HDBSCAN clustering of all faces in a folder ("who appears here").
+2. Feedback loop: confirmed matches become extra references.
+3. OAuth for private folders, and a "my photos" Drive folder of shortcuts.
+4. Own model: ImageNet-pretrained ResNet fine-tuned with ArcFace loss on a public face dataset,
+   behind the `Embedder` interface, compared to InsightFace on the same eval set.
+
+## Privacy
+
+Everything runs locally. The API key lives in `.env`; the cache, previews, uploads, reference
+photos and any images are git-ignored.

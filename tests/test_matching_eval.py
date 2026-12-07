@@ -1,0 +1,78 @@
+import numpy as np
+import pytest
+
+from findme.cache import Cache, FaceTable
+from findme.evaluate import average_precision, choose_threshold, pr_curve
+from findme.matching import face_scores, l2norm, rank_images
+from findme.pipeline import embed_references, scan
+from findme.sources.local import LocalFolderSource
+
+
+def test_max_vs_centroid():
+    # two references that look different (beard / no beard): a face equal to one of them
+    # scores 1.0 under max, but less under the centroid
+    refs = l2norm(np.array([[1, 0, 0], [0, 1, 0]], dtype=np.float32))
+    face = l2norm(np.array([[1, 0, 0]], dtype=np.float32))
+    assert face_scores(face, refs, "max")[0] == pytest.approx(1.0)
+    assert face_scores(face, refs, "centroid")[0] == pytest.approx(np.sqrt(0.5))
+    assert face_scores(face, refs, "mean")[0] == pytest.approx(0.5)
+
+
+def test_rank_images_best_face_per_image():
+    emb = l2norm(np.array([[1, 0], [0, 1], [0.6, 0.8]], dtype=np.float32))
+    t = FaceTable(emb, ["img1", "img1", "img2"], np.array([0, 1, 0]),
+                  np.zeros((3, 4), np.float32), np.ones(3, np.float32),
+                  {"img1": "one.jpg", "img2": "two.jpg", "img3": "none.jpg"}, {}, 3)
+    ranked = rank_images(t, np.array([[0, 1]], dtype=np.float32))
+    assert [m.name for m in ranked] == ["one.jpg", "two.jpg"]
+    assert ranked[0].face_idx == 1
+
+
+def test_pr_curve_and_ap():
+    scores = np.array([0.9, 0.8, 0.7, 0.3, -np.inf])
+    labels = np.array([1, 0, 1, 0, 1], dtype=bool)
+    thr, p, r = pr_curve(scores, labels)
+    assert list(thr) == [0.9, 0.8, 0.7, 0.3]
+    assert list(p) == pytest.approx([1, 0.5, 2 / 3, 0.5])
+    assert list(r) == pytest.approx([1 / 3, 1 / 3, 2 / 3, 2 / 3])  # -inf positive never found
+    assert average_precision(p, r) == pytest.approx(1 / 3 + (1 / 3) * (2 / 3))
+
+
+def test_choose_threshold_margin():
+    thr, p, r = pr_curve(np.array([0.9, 0.7, 0.2, 0.1]), np.array([1, 1, 0, 0], dtype=bool))
+    c = choose_threshold(thr, p, r, 0.95)
+    assert c["recall"] == 1.0 and c["precision"] == 1.0
+    assert c["threshold"] == pytest.approx(0.45)  # midway between 0.7 and 0.2
+
+
+def _write_imgs(d, colors):
+    from PIL import Image
+
+    d.mkdir(parents=True, exist_ok=True)
+    for i, c in enumerate(colors):
+        Image.new("RGB", (32, 32), c).save(d / f"{i}.jpg")
+
+
+def test_scan_is_cached_on_rerun(tmp_path, fake_embedder):
+    _write_imgs(tmp_path / "photos", [(255, 0, 0), (0, 255, 0), (0, 0, 255)])
+    cache = Cache(tmp_path / "c.sqlite")
+    src = LocalFolderSource(tmp_path / "photos")
+    s1 = scan(src, fake_embedder, cache)
+    assert (s1.processed, s1.cached, fake_embedder.calls) == (3, 0, 3)
+    s2 = scan(src, fake_embedder, cache)
+    assert (s2.processed, s2.cached, fake_embedder.calls) == (0, 3, 3)
+
+    _write_imgs(tmp_path / "refs", [(250, 5, 5)])
+    refs = embed_references(str(tmp_path / "refs"), fake_embedder, cache)
+    from findme.pipeline import embedder_key
+    table = cache.face_table(src.source_id, embedder_key(fake_embedder, 1600))
+    ranked = rank_images(table, refs.embeddings)
+    assert ranked[0].name == "0.jpg"
+
+
+def test_feedback_roundtrip(tmp_path):
+    c = Cache(tmp_path / "c.sqlite")
+    c.set_feedback("x", 0, True)
+    c.set_feedback("y", 1, False)
+    c.set_feedback("y", 1, None)
+    assert c.feedback() == {("x", 0): True}

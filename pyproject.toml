@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "findme"
+version = "0.1.0"
+description = "Find every photo you appear in, from a Google Drive folder or a ZIP/RAR archive."
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.26", "pillow>=10.0", "opencv-python-headless>=4.8", "onnxruntime>=1.17",
+  "insightface>=0.7.3", "rarfile>=4.1", "requests>=2.31", "fastapi>=0.110",
+  "uvicorn>=0.27", "python-multipart>=0.0.9", "matplotlib>=3.8",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[project.scripts]
+findme = "findme.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["findme*"]
+
+[tool.setuptools.package-data]
+findme = ["web/static/*"]

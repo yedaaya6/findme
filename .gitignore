@@ -1,0 +1,29 @@
+# Secrets
+.env
+*.key
+# Cache and runtime data
+.findme/
+*.sqlite
+*.sqlite3
+*.db
+# Personal photos and datasets — never commit
+data/
+refs/
+photos/
+labels/
+*.jpg
+*.jpeg
+*.png
+*.heic
+*.webp
+*.zip
+*.rar
+!docs/*.png
+!docs/*.gif
+# Python
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+build/
+dist/

@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>findme</title>
+<style>
+  :root {
+    --bg: #fafafa; --surface: #ffffff; --text: #191919; --muted: #666666; --line: #e3e3e3;
+    --accent: #257de0; --good: #0aac23; --bad: #dc3c3d;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111; --surface: #191919; --text: #efefef; --muted: #9c9c9c; --line: #333;
+            --accent: #338ced; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+         background: var(--bg); color: var(--text); }
+  header { padding: 20px 28px 8px; }
+  h1 { margin: 0; font-size: 22px; }
+  header p { margin: 4px 0 0; color: var(--muted); }
+  main { padding: 12px 28px 40px; }
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+           padding: 16px; margin-bottom: 16px; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 800px) { .grid2 { grid-template-columns: 1fr; } }
+  h2 { font-size: 15px; margin: 0 0 10px; }
+  input[type=text] { flex: 1; min-width: 240px; padding: 8px 10px; border-radius: 6px;
+                     border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+  button, .btn { padding: 8px 14px; border-radius: 6px; border: 1px solid var(--accent);
+                 background: var(--accent); color: #fff; cursor: pointer; font: inherit;
+                 text-decoration: none; display: inline-block; }
+  button.secondary { background: transparent; color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  .muted { color: var(--muted); font-size: 13px; }
+  progress { width: 100%; height: 10px; }
+  #refs img { width: 56px; height: 56px; object-fit: cover; border-radius: 6px; }
+  .controls { position: sticky; top: 0; z-index: 2; }
+  input[type=range] { flex: 1; min-width: 200px; }
+  #gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+             gap: 14px; align-items: start; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+          overflow: hidden; }
+  .card.no { opacity: .35; }
+  .imgwrap { position: relative; line-height: 0; background: #000; }
+  .imgwrap img { width: 100%; height: auto; display: block; }
+  .box { position: absolute; border: 2px solid #fff; outline: 2px solid var(--accent);
+         border-radius: 3px; pointer-events: none; }
+  .meta { padding: 8px 10px; font-size: 13px; }
+  .meta .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .meta .row { gap: 6px; margin-top: 6px; }
+  .meta button { padding: 3px 8px; font-size: 12px; }
+  .meta button.on-yes { background: var(--good); border-color: var(--good); color: #fff; }
+  .meta button.on-no { background: var(--bad); border-color: var(--bad); color: #fff; }
+  .score { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .err { color: var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>findme</h1>
+  <p>Find every photo you appear in, from a Google Drive folder or a ZIP/RAR archive.</p>
+</header>
+<main>
+  <div class="grid2">
+    <section class="panel">
+      <h2>1. Your reference photos</h2>
+      <div class="row">
+        <input type="file" id="refFiles" accept="image/*" multiple>
+        <button id="refUpload">Upload</button>
+        <button class="secondary" id="refClear">Clear</button>
+      </div>
+      <div id="refs" class="row" style="margin-top:10px"></div>
+      <div id="refMsg" class="muted"></div>
+    </section>
+    <section class="panel">
+      <h2>2. Photos to search</h2>
+      <div class="row">
+        <input type="text" id="url" placeholder="https://drive.google.com/drive/folders/...">
+        <button id="scanUrl">Scan link</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <input type="file" id="archive" accept=".zip,.rar">
+        <button class="secondary" id="scanArchive">Scan archive</button>
+      </div>
+      <div style="margin-top:10px"><progress id="prog" value="0" max="1" hidden></progress></div>
+      <div id="jobMsg" class="muted"></div>
+    </section>
+  </div>
+
+  <section class="panel controls" id="controls" hidden>
+    <div class="row">
+      <label for="thr">Threshold <span class="score" id="thrVal"></span></label>
+      <input type="range" id="thr" min="0" max="1" step="0.005" value="0.35">
+      <select id="strategy" aria-label="matching strategy">
+        <option value="max">max over refs</option>
+        <option value="centroid">mean embedding</option>
+        <option value="mean">mean similarity</option>
+      </select>
+      <span id="count" class="muted"></span>
+      <a class="btn" id="download" href="#">Download matches (ZIP)</a>
+    </div>
+  </section>
+
+  <section id="gallery" aria-live="polite"></section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let sourceId = null, results = [], pollTimer = null;
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, opts);
+  if (!r.ok) {
+    let msg = r.statusText;
+    try { msg = (await r.json()).detail || msg; } catch (_) {}
+    throw new Error(msg);
+  }
+  return r.json();
+}
+
+async function loadRefs() {
+  const { refs } = await api("/api/refs");
+  $("refs").innerHTML = refs.length ? refs.map(n => `<span class="muted">${esc(n)}</span>`).join(" · ")
+                                    : '<span class="muted">No reference photos yet.</span>';
+}
+
+$("refUpload").onclick = async () => {
+  const files = $("refFiles").files;
+  if (!files.length) return;
+  const fd = new FormData();
+  for (const f of files) fd.append("files", f);
+  $("refMsg").textContent = "Finding faces...";
+  try {
+    const r = await api("/api/refs", { method: "POST", body: fd });
+    $("refMsg").textContent = `${r.refs.length} usable reference faces. ` + r.warnings.join("; ");
+    await loadRefs();
+    if (sourceId) await loadResults();
+  } catch (e) { $("refMsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+};
+$("refClear").onclick = async () => {
+  await api("/api/refs", { method: "DELETE" }); $("refMsg").textContent = ""; loadRefs();
+};
+
+async function startScan(fd) {
+  $("jobMsg").textContent = "Starting...";
+  $("prog").hidden = false; $("prog").value = 0;
+  try {
+    const { job_id } = await api("/api/scan", { method: "POST", body: fd });
+    clearInterval(pollTimer);
+    pollTimer = setInterval(() => poll(job_id), 700);
+  } catch (e) { $("jobMsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+}
+$("scanUrl").onclick = () => { const fd = new FormData(); fd.append("url", $("url").value); startScan(fd); };
+$("scanArchive").onclick = () => {
+  const f = $("archive").files[0]; if (!f) return;
+  const fd = new FormData(); fd.append("archive", f); startScan(fd);
+};
+
+async function poll(id) {
+  const j = await api(`/api/jobs/${id}`);
+  $("prog").max = Math.max(j.total, 1); $("prog").value = j.done;
+  if (j.state === "error") {
+    clearInterval(pollTimer);
+    $("jobMsg").innerHTML = `<span class="err">${esc(j.error)}</span>`;
+  } else if (j.state === "done") {
+    clearInterval(pollTimer);
+    const s = j.summary;
+    $("jobMsg").textContent = `${s.total} photos: ${s.processed} scanned, ${s.cached} from cache, ` +
+      `${s.failed} failed, ${s.seconds}s`;
+    sourceId = j.source_id;
+    history.replaceState(null, "", "#source=" + encodeURIComponent(sourceId));
+    await loadResults();
+  } else {
+    $("jobMsg").textContent = j.state === "listing" ? "Listing photos..." :
+      `Scanning ${j.done}/${j.total} ${j.current}`;
+  }
+}
+
+async function loadResults() {
+  try {
+    const r = await api(`/api/results?source_id=${encodeURIComponent(sourceId)}&strategy=${$("strategy").value}`);
+    results = r.results;
+    $("controls").hidden = false;
+    $("count").dataset.extra = `${r.n_images} photos, ${r.n_faces} faces, matched in ${r.match_ms} ms`;
+    render();
+  } catch (e) { $("jobMsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+}
+
+function render() {
+  const t = parseFloat($("thr").value);
+  $("thrVal").textContent = t.toFixed(3);
+  const shown = results.filter(r => r.score >= t);
+  $("count").textContent = `${shown.length} matches · ${$("count").dataset.extra || ""}`;
+  $("download").href = `/api/download?source_id=${encodeURIComponent(sourceId)}&threshold=${t}&strategy=${$("strategy").value}`;
+  $("gallery").innerHTML = shown.map(cardHtml).join("");
+}
+
+function cardHtml(r) {
+  const [x1, y1, x2, y2] = r.box;
+  const box = `left:${x1 * 100}%;top:${y1 * 100}%;width:${(x2 - x1) * 100}%;height:${(y2 - y1) * 100}%`;
+  const src = `/api/preview?stable_id=${encodeURIComponent(r.stable_id)}&source_id=${encodeURIComponent(sourceId)}`;
+  const link = r.link ? `<a href="${esc(r.link)}" target="_blank" rel="noopener">open in Drive</a>` : "";
+  const yes = r.feedback === true ? "on-yes" : "secondary", no = r.feedback === false ? "on-no" : "secondary";
+  return `<div class="card ${r.feedback === false ? "no" : ""}">
+    <div class="imgwrap"><img loading="lazy" src="${src}" alt="${esc(r.name)}"><div class="box" style="${box}"></div></div>
+    <div class="meta"><div class="name" title="${esc(r.name)}">${esc(r.name)}</div>
+      <div class="row"><span class="score">${r.score.toFixed(3)}</span>${link}
+        <span style="flex:1"></span>
+        <button class="${yes}" onclick="fb('${esc(r.stable_id)}',${r.face_idx},true)">me</button>
+        <button class="${no}" onclick="fb('${esc(r.stable_id)}',${r.face_idx},false)">not me</button>
+      </div></div></div>`;
+}
+
+async function fb(stableId, faceIdx, isMe) {
+  const r = results.find(x => x.stable_id === stableId);
+  const value = r.feedback === isMe ? null : isMe;  // clicking again clears it
+  await api("/api/feedback", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ stable_id: stableId, face_idx: faceIdx, is_me: value }) });
+  r.feedback = value; render();
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+$("thr").oninput = render;
+$("strategy").onchange = loadResults;
+loadRefs();
+// #source=<id> reopens the results of an earlier scan (handy for bookmarks and screenshots)
+const m = location.hash.match(/source=([^&]+)/);
+if (m) { sourceId = decodeURIComponent(m[1]); loadResults(); }
+</script>
+</body>
+</html>
