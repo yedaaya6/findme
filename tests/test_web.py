@@ -13,7 +13,11 @@ def test_end_to_end_archive_flow(tmp_path, fake_embedder, make_zip):
     assert "findme" in c.get("/").text
 
     r = c.post("/api/refs", files=[("files", ("me.jpg", jpeg_bytes((250, 0, 0)), "image/jpeg"))])
-    assert r.status_code == 200 and r.json()["refs"] == ["me.jpg"]
+    assert r.status_code == 200 and [x["name"] for x in r.json()["refs"]] == ["me.jpg"]
+    assert c.get("/api/refs/image", params={"name": "me.jpg"}).status_code == 200
+    assert c.get("/api/refs/image", params={"name": "../cache.sqlite"}).status_code == 404
+    st = c.post("/api/refs/choice", json={"name": "me.jpg", "face_idx": 0}).json()
+    assert st["refs"][0]["how"] == "chosen by you"
 
     archive = make_zip({"red.jpg": jpeg_bytes((240, 10, 10)), "blue.jpg": jpeg_bytes((0, 0, 250))})
     r = c.post("/api/scan", files={"archive": ("photos.zip", archive.read_bytes(), "application/zip")})

@@ -31,6 +31,13 @@ ImageSource ──bytes──▶ decode (EXIF-rotate, ≤1600 px) ──▶ Embe
     and total uncompressed sizes are capped on the bytes actually read (zip bombs). Password
     protected archives give a clear error. `__MACOSX/`, hidden files and non-images are skipped.
   - A Drive link to a single shared `.zip`/`.rar` file is downloaded and opened as an archive.
+- **Group photos as references:** you don't need solo photos of yourself. In reference photos
+  with several people, the identity that recurs across the photos is taken as you
+  (`findme/references.py`): each face gets a "support" count of other photos that contain a
+  face with cosine ≥ 0.35, the best-supported face is the anchor, and every photo then
+  contributes the face closest to the (refined) centroid. Photos you're not in are skipped, and
+  if another person appears in as many photos as you (a partner, say), the UI asks you to click
+  your face once. Manual picks are stored in the reference folder's `.choices.json`.
 - **Cache:** SQLite keyed by `stable_id` (Drive file id + `modifiedTime` + download variant, or
   archive SHA-256 + member path) and embedder settings. Stores normalized face boxes and
   embeddings.

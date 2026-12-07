@@ -1,15 +1,18 @@
 """Scan a source into the cache, and embed reference photos."""
 from __future__ import annotations
 
+import json
 import logging
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable
 
 import numpy as np
 
 from findme.cache import Cache
-from findme.embedder import Embedder, Face, decode_image
+from findme.embedder import Embedder, decode_image
+from findme.references import Resolution, resolve_references
 from findme.sources.base import ImageSource
 from findme.sources.local import LocalFolderSource
 
@@ -85,25 +88,50 @@ def scan(source: ImageSource, embedder: Embedder, cache: Cache, *, max_side: int
 
 @dataclass
 class References:
-    embeddings: np.ndarray            # (k, D)
-    names: list[str]
+    embeddings: np.ndarray            # (k, D), one per photo where your face was identified
+    names: list[str]                  # the photos those embeddings come from
     warnings: list[str]
+    resolution: Resolution | None = None
 
 
-def pick_reference_face(faces: list[Face]) -> Face | None:
-    """The reference photo's subject: the largest confidently detected face."""
-    good = [f for f in faces if f.det_score >= 0.6] or faces
-    return max(good, key=lambda f: f.area, default=None)
+CHOICES_FILE = ".choices.json"  # manual "this face is me" picks, stored next to the photos
+
+
+def load_choices(folder: str | Path) -> dict[str, int]:
+    p = Path(folder) / CHOICES_FILE
+    try:
+        return {str(k): int(v) for k, v in json.loads(p.read_text()).items()}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def save_choice(folder: str | Path, name: str, face_idx: int | None) -> None:
+    choices = load_choices(folder)
+    if face_idx is None:
+        choices.pop(name, None)
+    else:
+        choices[name] = int(face_idx)
+    (Path(folder) / CHOICES_FILE).write_text(json.dumps(choices, indent=1))
 
 
 def embed_references(source: ImageSource | str, embedder: Embedder, cache: Cache | None = None,
-                     max_side: int | None = 1600) -> References:
-    if isinstance(source, str):
+                     max_side: int | None = 1600,
+                     overrides: dict[str, int] | None = None) -> References:
+    """Embed reference photos and decide which face in each one is the user.
+
+    Photos may contain several people: see ``findme.references`` for how the recurring face
+    is found. ``overrides`` (photo name -> face index) are manual picks; for a local folder
+    they default to the folder's ``.choices.json``.
+    """
+    if isinstance(source, (str, Path)):
         source = LocalFolderSource(source)
+    if overrides is None and isinstance(source, LocalFolderSource):
+        overrides = load_choices(source.root)
     ekey = embedder_key(embedder, max_side)
-    embs, names, warnings = [], [], []
+    warnings: list[str] = []
     refs = source.list_items()
     cached = cache.cached_ids([r.stable_id for r in refs], ekey) if cache else set()
+    names, faces_per_photo = [], []
     for ref in refs:
         if ref.stable_id in cached:
             faces = cache.get_faces(ref.stable_id, ekey)
@@ -116,13 +144,17 @@ def embed_references(source: ImageSource | str, embedder: Embedder, cache: Cache
             faces = embedder.detect_and_embed(rgb)
             if cache:
                 cache.put(ref.stable_id, ekey, faces, size=(rgb.shape[1], rgb.shape[0]))
-        face = pick_reference_face(faces)
-        if face is None:
-            warnings.append(f"{ref.display_name}: no face found, skipped")
-            continue
-        if len(faces) > 1:
-            warnings.append(f"{ref.display_name}: {len(faces)} faces, using the largest")
-        embs.append(face.embedding)
         names.append(ref.display_name)
+        faces_per_photo.append(faces)
+
+    res = resolve_references(names, faces_per_photo, overrides)
+    embs, used = [], []
+    for c in res.choices:
+        if c.chosen is None:
+            warnings.append(f"{c.name}: {c.how}, skipped")
+        else:
+            embs.append(c.faces[c.chosen].embedding)
+            used.append(c.name)
+    warnings += res.notes
     dim = getattr(embedder, "dim", 512)
-    return References(np.array(embs, dtype=np.float32).reshape(-1, dim), names, warnings)
+    return References(np.array(embs, dtype=np.float32).reshape(-1, dim), used, warnings, res)

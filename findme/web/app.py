@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from findme.cache import Cache
 from findme.embedder import Embedder, decode_image, make_embedder
 from findme.matching import STRATEGIES, rank_images
-from findme.pipeline import embed_references, embedder_key, scan
+from findme.pipeline import embed_references, embedder_key, save_choice, scan
 from findme.sources import ImageSource, SourceError, open_source
 from findme.sources.base import ItemRef, is_image_name
 from findme.sources.local import LocalFolderSource
@@ -40,6 +40,11 @@ class Job:
     source_id: str | None = None
     started: float = field(default_factory=time.time)
     summary: dict | None = None
+
+
+class Choice(BaseModel):
+    name: str
+    face_idx: int | None
 
 
 class Feedback(BaseModel):
@@ -130,9 +135,26 @@ def create_app(cache_path: str | None = None, det_size: int = 640, max_side: int
             raise HTTPException(404, "no such job")
         return job.__dict__
 
+    def refs_state() -> dict:
+        with model_lock:
+            refs = embed_references(LocalFolderSource(refs_dir), get_embedder(), cache, max_side)
+        res = refs.resolution
+        return {
+            "refs": [{"name": c.name, "boxes": [f.box for f in c.faces], "chosen": c.chosen,
+                      "how": c.how} for c in (res.choices if res else [])],
+            "n_used": len(refs.names), "ambiguous": bool(res and res.ambiguous),
+            "warnings": refs.warnings,
+        }
+
+    def ref_file(name: str) -> Path:
+        p = refs_dir / Path(name).name  # basename only: no path tricks
+        if p.name != name or not p.is_file() or not is_image_name(p.name):
+            raise HTTPException(404, "no such reference photo")
+        return p
+
     @app.get("/api/refs")
     def list_refs():
-        return {"refs": sorted(p.name for p in refs_dir.iterdir() if is_image_name(p.name))}
+        return refs_state()
 
     @app.post("/api/refs")
     async def upload_refs(files: list[UploadFile] = File(...)):
@@ -141,16 +163,25 @@ def create_app(cache_path: str | None = None, det_size: int = 640, max_side: int
             if not is_image_name(name):
                 continue
             (refs_dir / name).write_bytes(await f.read())
-        with model_lock:
-            refs = embed_references(LocalFolderSource(refs_dir), get_embedder(), cache, max_side)
-        return {"refs": refs.names, "warnings": refs.warnings}
+            save_choice(refs_dir, name, None)  # a replaced photo loses its old manual pick
+        return refs_state()
+
+    @app.get("/api/refs/image")
+    def ref_image(name: str):
+        return FileResponse(ref_file(name))
+
+    @app.post("/api/refs/choice")
+    def choose_ref_face(choice: Choice):
+        ref_file(choice.name)
+        save_choice(refs_dir, choice.name, choice.face_idx)
+        return refs_state()
 
     @app.delete("/api/refs")
     def clear_refs():
         for p in refs_dir.iterdir():
             if p.is_file():
                 p.unlink()
-        return {"refs": []}
+        return refs_state()
 
     @app.get("/api/results")
     def results(source_id: str, strategy: str = "max"):

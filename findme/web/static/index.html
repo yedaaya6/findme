@@ -35,7 +35,16 @@
   button:disabled { opacity: .5; cursor: default; }
   .muted { color: var(--muted); font-size: 13px; }
   progress { width: 100%; height: 10px; }
-  #refs img { width: 56px; height: 56px; object-fit: cover; border-radius: 6px; }
+  #refs { align-items: flex-start; }
+  .ref { width: 150px; font-size: 12px; }
+  .ref.skipped .imgwrap { opacity: .45; }
+  .ref .imgwrap { border-radius: 6px; overflow: hidden; display: inline-block; }
+  .ref .imgwrap img { width: auto; max-width: 150px; max-height: 120px; }
+  .ref .face { position: absolute; border: 2px dashed rgba(255,255,255,.9); border-radius: 3px;
+               cursor: pointer; background: transparent; padding: 0; }
+  .ref .face:hover { border-color: var(--accent); border-style: solid; }
+  .ref .face.mine { border: 3px solid var(--good); }
+  .ref .how { color: var(--muted); margin-top: 3px; }
   .controls { position: sticky; top: 0; z-index: 2; }
   input[type=range] { flex: 1; min-width: 200px; }
   #gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -66,6 +75,8 @@
   <div class="grid2">
     <section class="panel">
       <h2>1. Your reference photos</h2>
+      <p class="muted" style="margin:-4px 0 10px">Group photos are fine: the face that appears
+        across your photos is taken as you (green). Click a face to correct it.</p>
       <div class="row">
         <input type="file" id="refFiles" accept="image/*" multiple>
         <button id="refUpload">Upload</button>
@@ -120,11 +131,34 @@ async function api(path, opts = {}) {
   return r.json();
 }
 
-async function loadRefs() {
-  const { refs } = await api("/api/refs");
-  $("refs").innerHTML = refs.length ? refs.map(n => `<span class="muted">${esc(n)}</span>`).join(" · ")
-                                    : '<span class="muted">No reference photos yet.</span>';
+function renderRefs(st) {
+  $("refs").innerHTML = st.refs.length ? st.refs.map(refHtml).join("")
+    : '<span class="muted">No reference photos yet.</span>';
+  const msg = st.refs.length ? `${st.n_used} of ${st.refs.length} photos used as you.` : "";
+  $("refMsg").innerHTML = [msg, ...st.warnings.map(esc)].filter(Boolean)
+    .map(t => st.ambiguous && t.includes("Click") ? `<b>${t}</b>` : t).join("<br>");
 }
+
+function refHtml(r) {
+  const src = `/api/refs/image?name=${encodeURIComponent(r.name)}`;
+  const faces = r.boxes.map(([x1, y1, x2, y2], i) =>
+    `<button class="face ${i === r.chosen ? "mine" : ""}" title="${i === r.chosen ? "this is me" : "click: this is me"}"
+      style="left:${x1 * 100}%;top:${y1 * 100}%;width:${(x2 - x1) * 100}%;height:${(y2 - y1) * 100}%"
+      onclick="chooseFace('${esc(r.name)}', ${i})" aria-label="face ${i + 1}"></button>`).join("");
+  return `<div class="ref ${r.chosen === null ? "skipped" : ""}">
+    <div class="imgwrap"><img src="${src}" alt="${esc(r.name)}">${faces}</div>
+    <div class="name" title="${esc(r.name)}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.name)}</div>
+    <div class="how">${esc(r.how)}</div></div>`;
+}
+
+async function chooseFace(name, idx) {
+  const st = await api("/api/refs/choice", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, face_idx: idx }) });
+  renderRefs(st);
+  if (sourceId) await loadResults();
+}
+
+async function loadRefs() { renderRefs(await api("/api/refs")); }
 
 $("refUpload").onclick = async () => {
   const files = $("refFiles").files;
@@ -133,14 +167,12 @@ $("refUpload").onclick = async () => {
   for (const f of files) fd.append("files", f);
   $("refMsg").textContent = "Finding faces...";
   try {
-    const r = await api("/api/refs", { method: "POST", body: fd });
-    $("refMsg").textContent = `${r.refs.length} usable reference faces. ` + r.warnings.join("; ");
-    await loadRefs();
+    renderRefs(await api("/api/refs", { method: "POST", body: fd }));
     if (sourceId) await loadResults();
   } catch (e) { $("refMsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
 };
 $("refClear").onclick = async () => {
-  await api("/api/refs", { method: "DELETE" }); $("refMsg").textContent = ""; loadRefs();
+  renderRefs(await api("/api/refs", { method: "DELETE" }));
 };
 
 async function startScan(fd) {
