@@ -6,11 +6,15 @@ A later in-house model (ResNet + ArcFace loss) plugs in by implementing ``Embedd
 from __future__ import annotations
 
 import io
+import warnings
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
 import numpy as np
 from PIL import Image, ImageOps
+
+# insightface calls a scikit-image API that is deprecated (harmless; noisy in the CLI)
+warnings.filterwarnings("ignore", category=FutureWarning, module="insightface")
 
 try:  # HEIC support is optional
     import pillow_heif  # type: ignore
@@ -50,6 +54,27 @@ class Embedder(ABC):
         raise NotImplementedError
 
 
+def set_threads(model, threads: int | None, providers: list[str]) -> None:
+    """Recreate an insightface model's ONNX session with a fixed thread count.
+
+    onnxruntime's default thread pool is a poor fit for hybrid laptop CPUs (2 performance + 8
+    efficiency cores): on an i7-1355U, 4 threads made detection 2.7x faster than the default,
+    and several single-threaded worker processes beat one multi-threaded process by 2x.
+    """
+    if not threads:
+        return
+    import onnxruntime as ort
+
+    so = ort.SessionOptions()
+    so.intra_op_num_threads = threads
+    so.inter_op_num_threads = 1
+    model.session = ort.InferenceSession(model.model_file, sess_options=so, providers=providers)
+
+
+def uses_gpu(providers: list[str]) -> bool:
+    return providers[0] != "CPUExecutionProvider"
+
+
 def pick_providers() -> list[str]:
     """Use a GPU when onnxruntime has one (CUDA on NVIDIA, DirectML on any Windows GPU,
     CoreML on Apple), otherwise the CPU."""
@@ -79,16 +104,21 @@ class InsightFaceEmbedder(Embedder):
     dim = 512
 
     def __init__(self, model: str = "buffalo_l", det_size: int = 640, det_thresh: float = 0.5,
-                 min_face_px: int = 20, providers: list[str] | None = None):
+                 min_face_px: int = 20, providers: list[str] | None = None,
+                 threads: int | None = None):
         from insightface.app import FaceAnalysis
 
+        providers = providers or pick_providers()
+        self.providers = providers
         self.model = model
         self.det_size = det_size
         self.min_face_px = min_face_px
         self.name = f"insightface-{model}-det{det_size}"
         self._app = FaceAnalysis(name=model, allowed_modules=["detection", "recognition"],
-                                 providers=providers or pick_providers())
+                                 providers=providers)
         self._app.prepare(ctx_id=-1, det_size=(det_size, det_size), det_thresh=det_thresh)
+        for m in self._app.models.values():
+            set_threads(m, threads, providers)
 
     def detect_and_embed(self, rgb: np.ndarray) -> list[Face]:
         h, w = rgb.shape[:2]
@@ -125,12 +155,13 @@ class CascadeEmbedder(Embedder):
     dim = 512
 
     def __init__(self, det_size: int = 640, det_thresh: float = 0.5, min_face_px: int = 20,
-                 providers: list[str] | None = None):
+                 providers: list[str] | None = None, threads: int | None = None):
         from insightface.app import FaceAnalysis
         from insightface.model_zoo import get_model
         from insightface.utils import ensure_available
 
         providers = providers or pick_providers()
+        self.providers = providers
         self.det_size = det_size
         self.min_face_px = min_face_px
         self.name = f"cascade-mbf-r50-det{det_size}"
@@ -143,6 +174,8 @@ class CascadeEmbedder(Embedder):
         small_dir = ensure_available("models", "buffalo_s", root="~/.insightface")
         self._fast = get_model(f"{small_dir}/w600k_mbf.onnx", providers=providers)
         self._fast.prepare(ctx_id=-1)
+        for m in (self._det, self._strong, self._fast):
+            set_threads(m, threads, providers)
 
     def detect_and_embed(self, rgb: np.ndarray) -> list[Face]:
         import cv2
@@ -189,9 +222,12 @@ def make_embedder(name: str = "cascade", **kwargs) -> Embedder:
     """cascade (default): MobileFaceNet for all faces, R50 for candidates.
     accurate: R50 for every face (the v1 pipeline). fast: buffalo_s end to end."""
     if name == "cascade":
-        return CascadeEmbedder(**kwargs)
-    if name in ("accurate", "insightface"):
-        return InsightFaceEmbedder(model="buffalo_l", **kwargs)
-    if name == "fast":
-        return InsightFaceEmbedder(model="buffalo_s", **kwargs)
-    raise ValueError(f"Unknown model {name!r}; choose from {MODELS}")
+        emb = CascadeEmbedder(**kwargs)
+    elif name in ("accurate", "insightface"):
+        emb = InsightFaceEmbedder(model="buffalo_l", **kwargs)
+    elif name == "fast":
+        emb = InsightFaceEmbedder(model="buffalo_s", **kwargs)
+    else:
+        raise ValueError(f"Unknown model {name!r}; choose from {MODELS}")
+    emb.spec = (name, {k: v for k, v in kwargs.items() if k != "threads"})  # for worker processes
+    return emb

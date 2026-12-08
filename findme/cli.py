@@ -40,6 +40,8 @@ def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--workers", type=int, default=24, help="concurrent Drive downloads")
     p.add_argument("--api-key", default=None, help="Drive API key (default: $FINDME_DRIVE_API_KEY)")
     p.add_argument("--limit", type=int, default=None, help="only the first N images (benchmarks)")
+    p.add_argument("--procs", type=int, default=None,
+                   help="parallel processes for face detection (default: auto)")
 
 
 def _open(args):
@@ -61,7 +63,7 @@ def cmd_scan(args) -> int:
     source, embedder, cache = _open(args)
     with source:
         st = scan(source, embedder, cache, max_side=args.max_side, progress=_progress,
-                  limit=args.limit)
+                  limit=args.limit, workers=args.procs)
     print(f"{st.total} images: {st.cached} cached, {st.processed} processed, {st.failed} failed, "
           f"{st.faces} new faces, {st.seconds:.1f}s")
     for e in st.errors[:10]:
@@ -78,7 +80,7 @@ def cmd_search(args) -> int:
     source, embedder, cache = _open(args)
     with source:
         st = scan(source, embedder, cache, max_side=args.max_side, progress=_progress,
-                  limit=args.limit)
+                  limit=args.limit, workers=args.procs)
         refs = embed_references(args.ref, embedder, cache, args.max_side)
         for w in refs.warnings:
             print("  ref:", w, file=sys.stderr)

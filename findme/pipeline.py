@@ -37,8 +37,38 @@ def embedder_key(embedder: Embedder, max_side: int | None) -> str:
     return f"{embedder.name}@{max_side or 'full'}"
 
 
+_worker_embedder = None
+
+
+def _init_worker(spec, threads: int) -> None:
+    global _worker_embedder
+    from findme.embedder import make_embedder
+
+    name, kwargs = spec
+    _worker_embedder = make_embedder(name, threads=threads, **kwargs)
+
+
+def _process(data: bytes, max_side: int | None):
+    rgb = decode_image(data, max_side)
+    return _worker_embedder.detect_and_embed(rgb), (rgb.shape[1], rgb.shape[0])
+
+
+def default_workers(embedder: Embedder) -> int:
+    """Worker processes for scanning: several single-threaded workers use hybrid laptop CPUs
+    far better than one multi-threaded process. 1 (in-process) on a GPU."""
+    import os
+
+    from findme.embedder import uses_gpu
+
+    if uses_gpu(getattr(embedder, "providers", ["CPUExecutionProvider"])) or \
+            not hasattr(embedder, "spec"):
+        return 1
+    return max(1, min(6, os.cpu_count() or 1))
+
+
 def scan(source: ImageSource, embedder: Embedder, cache: Cache, *, max_side: int | None = 1600,
          progress: ProgressFn | None = None, limit: int | None = None,
+         workers: int | None = None, threads_per_worker: int = 1,
          on_image: Callable[[str, np.ndarray], None] | None = None) -> ScanStats:
     """Detect and embed every image of ``source`` that is not cached yet.
 
@@ -60,28 +90,64 @@ def scan(source: ImageSource, embedder: Embedder, cache: Cache, *, max_side: int
     if progress:
         progress(done, stats.total, "")
 
-    # downloads run concurrently inside source.fetch; embedding runs here as bytes arrive
-    for ref, data in source.fetch(todo):
+    def record(ref, result):
+        nonlocal done
         done += 1
-        if isinstance(data, Exception):
+        if isinstance(result, Exception):
             stats.failed += 1
-            stats.errors.append(f"{ref.display_name}: {data}")
-            log.warning("fetch failed: %s: %s", ref.display_name, data)
+            stats.errors.append(f"{ref.display_name}: {type(result).__name__}: {result}")
+            log.warning("could not process %s: %s", ref.display_name, result)
         else:
+            faces, size = result
+            cache.put(ref.stable_id, ekey, faces, size=size)
+            stats.processed += 1
+            stats.faces += len(faces)
+        if progress:
+            progress(done, stats.total, ref.display_name)
+
+    workers = workers or default_workers(embedder)
+    # downloads run concurrently inside source.fetch; detection + embedding run in worker
+    # processes (or here, with workers=1) as bytes arrive
+    if workers <= 1 or not todo:
+        for ref, data in source.fetch(todo):
+            if isinstance(data, Exception):
+                record(ref, data)
+                continue
             try:
                 rgb = decode_image(data, max_side)
                 faces = embedder.detect_and_embed(rgb)
-                cache.put(ref.stable_id, ekey, faces, size=(rgb.shape[1], rgb.shape[0]))
                 if on_image:
                     on_image(ref.stable_id, rgb)
-                stats.processed += 1
-                stats.faces += len(faces)
+                record(ref, (faces, (rgb.shape[1], rgb.shape[0])))
             except Exception as e:  # corrupt image etc.: report, keep going
-                stats.failed += 1
-                stats.errors.append(f"{ref.display_name}: {type(e).__name__}: {e}")
-                log.warning("could not process %s: %s", ref.display_name, e)
-        if progress:
-            progress(done, stats.total, ref.display_name)
+                record(ref, e)
+    else:
+        from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+
+        pending = {}
+        with ProcessPoolExecutor(workers, initializer=_init_worker,
+                                 initargs=(embedder.spec, threads_per_worker)) as pool:
+            def drain(block_until: int):
+                while len(pending) > block_until:
+                    finished, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    for fut in finished:
+                        ref, data = pending.pop(fut)
+                        try:
+                            faces, size = fut.result()
+                        except Exception as e:
+                            record(ref, e)
+                            continue
+                        if on_image:
+                            on_image(ref.stable_id, decode_image(data, max_side))
+                        record(ref, (faces, size))
+
+            for ref, data in source.fetch(todo):
+                if isinstance(data, Exception):
+                    record(ref, data)
+                    continue
+                pending[pool.submit(_process, data, max_side)] = (ref, data)
+                drain(2 * workers)  # bounded queue: keeps memory flat on huge folders
+            drain(0)
     stats.seconds = time.perf_counter() - t0
     return stats
 

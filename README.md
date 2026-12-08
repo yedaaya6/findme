@@ -94,7 +94,13 @@ Where the time goes (per photo, 1600 px, 4 vCPU, 9 faces per photo on average):
 | recognition | 764 ms (R50, every face) | ~55 ms (MobileFaceNet) + R50 for candidates only |
 
 64-photo sample from the event folder (24 matches), cold cache: `accurate` 69 s, `cascade` 20 s
-(3.5×), identical match set, max score difference 0.015. A smaller detector input saves less than
+(3.5×), identical match set, max score difference 0.015. Full 674-photo folder on the laptop:
+`accurate` 33 min → `cascade` 10 min, the same 36 matches.
+
+Scanning also runs in several single-threaded worker processes (`--procs`, default = CPU threads,
+max 6) instead of one multi-threaded process: onnxruntime's default thread pool is a poor fit for
+hybrid laptop CPUs (2 performance + 8 efficiency cores), where this measured 2× faster; on a
+4-vCPU VM it is 1.4×. Results are identical either way. A smaller detector input saves less than
 it costs: `--det-size 320` cuts detection to 35 ms but loses a third of the (small) faces.
 
 ## Install
