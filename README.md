@@ -49,12 +49,22 @@ ImageSource ──bytes──▶ decode (EXIF-rotate, ≤1600 px) ──▶ Embe
 
 ## Measured so far
 
+Real event folder: 674 public Drive photos (11–19 MB originals, ~5700×3800), 8 reference photos
+(4 of them group photos).
+
 | What | Result |
 |---|---|
-| Listing a 674-photo public Drive folder (API key) | ~1.2 s |
-| Scan, originals via `alt=media` (12 MB, 5700×3800 JPEGs), 48 photos, 4-core CPU | 38.5 s (0.8 s/photo, 584 MB downloaded, 213 faces) |
-| Re-run of the same scan (everything cached) | 1.2 s, of which almost all is the Drive listing |
-| `thumbnailLink=s1600` with an API key, public folder | works (5/5 files): 300–520 KB vs 11.6–18.9 MB originals (25–40× less data), 0.7–0.9 s each, unthrottled single requests |
+| Listing the 674-photo folder (API key) | ~1.2 s |
+| `thumbnailLink=s1600` with an API key, public folder | works: 300–520 KB vs 11.6–18.9 MB originals (25–40× less data), < 1 s each |
+| Full first scan, laptop (Intel i7-1355U, CPU only, 1600 px thumbnails) | 33 min for 674 photos, 5,050 faces: ~2.9 s/photo, bound by face detection on the CPU, not by downloads |
+| Same folder again (everything cached) | 7.9 s |
+| Matching 5,050 faces against 8 references (brute-force numpy) | 225 ms |
+| Picking the user's face in the 8 reference photos (4 with other people) | 8 / 8 correct |
+| Scan of originals via `alt=media` instead (cloud VM, 4 vCPU) | ~0.8–1.1 s/photo, 13 MB downloaded per photo |
+
+Next speed levers, to be measured against accuracy with `findme eval`: a smaller detector input
+(`--det-size 480`), downscaling further (`--max-side 1024`, risks small faces in group shots), and
+`onnxruntime-directml` to run on the integrated GPU.
 
 ## Install
 
@@ -63,6 +73,13 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 cp .env.example .env   # then put your Drive API key in .env
 ```
+
+Windows (PowerShell): `python` may be the Microsoft Store stub; use `py -m venv .venv`, then
+`.venv\Scripts\pip install -e .` and run `.venv\Scripts\findme ...`. `insightface` installs
+from a prebuilt wheel.
+
+The cache defaults to `.findme/cache.sqlite` in the current folder. Pass the same `--cache` path
+to `scan`, `search`, `eval` and `serve` to reuse earlier scans.
 
 The InsightFace weights (~280 MB) download on first use to `~/.insightface`. They are licensed
 for non-commercial research use only.

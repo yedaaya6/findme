@@ -85,6 +85,8 @@ def cmd_search(args) -> int:
         ranked = rank_images(table, refs.embeddings, args.strategy)
         match_ms = (time.perf_counter() - t0) * 1000
         hits = [m for m in ranked if m.score >= args.threshold]
+        if getattr(source, "stats", None):
+            print("downloads:", source.stats)
         print(f"{len(hits)} of {st.total} photos match (threshold {args.threshold}, "
               f"{len(table.stable_ids)} faces, {len(refs.names)} refs, matching {match_ms:.1f} ms)")
         for m in hits[: args.top]:
