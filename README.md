@@ -79,7 +79,7 @@ Real event folder: 674 public Drive photos (11–19 MB originals, ~5700×3800), 
 |---|---|
 | Listing the 674-photo folder (API key) | ~1.2 s |
 | `thumbnailLink=s1600` with an API key, public folder | works: 300–520 KB vs 11.6–18.9 MB originals (25–40× less data), < 1 s each |
-| Full first scan, laptop (Intel i7-1355U, CPU only, 1600 px thumbnails) | 33 min for 674 photos, 5,050 faces: ~2.9 s/photo, bound by face detection on the CPU, not by downloads |
+| Full first scan, laptop (Intel i7-1355U, CPU only, 1600 px thumbnails) | 33 min for 674 photos, 5,050 faces: ~2.9 s/photo with `accurate`, bound by face recognition on the CPU, not by downloads |
 | Same folder again (everything cached) | 7.9 s |
 | Matching 5,050 faces against 8 references (brute-force numpy) | 225 ms |
 | Picking the user's face in the 8 reference photos (4 with other people) | 8 / 8 correct |
