@@ -79,8 +79,10 @@ Real event folder: 674 public Drive photos (11–19 MB originals, ~5700×3800), 
 |---|---|
 | Listing the 674-photo folder (API key) | ~1.2 s |
 | `thumbnailLink=s1600` with an API key, public folder | works: 300–520 KB vs 11.6–18.9 MB originals (25–40× less data), < 1 s each |
-| Full first scan, laptop (Intel i7-1355U, CPU only, 1600 px thumbnails) | 33 min for 674 photos, 5,050 faces: ~2.9 s/photo with `accurate`, bound by face recognition on the CPU, not by downloads |
-| Same folder again (everything cached) | 7.9 s |
+| Full first scan, laptop (Intel i7-1355U, CPU only, 1600 px thumbnails), v1 (`accurate`, one process) | 33 min for 674 photos, 5,050 faces: ~2.9 s/photo, bound by face recognition on the CPU, not by downloads |
+| Same, two-stage `cascade`, one process | 10.1 min |
+| Same, `cascade` + 6 worker processes (current default) | **3.9 min** (2.9 photos/s), 8.5× faster than v1, the same 36 matches with identical scores |
+| Same folder again (everything cached, incl. stage-2 embeddings) | 12.6 s; matching 186 ms |
 | Matching 5,050 faces against 8 references (brute-force numpy) | 225 ms |
 | Picking the user's face in the 8 reference photos (4 with other people) | 8 / 8 correct |
 | Scan of originals via `alt=media` instead (cloud VM, 4 vCPU) | ~0.8–1.1 s/photo, 13 MB downloaded per photo |
@@ -99,8 +101,9 @@ Where the time goes (per photo, 1600 px, 4 vCPU, 9 faces per photo on average):
 
 Scanning also runs in several single-threaded worker processes (`--procs`, default = CPU threads,
 max 6) instead of one multi-threaded process: onnxruntime's default thread pool is a poor fit for
-hybrid laptop CPUs (2 performance + 8 efficiency cores), where this measured 2× faster; on a
-4-vCPU VM it is 1.4×. Results are identical either way. A smaller detector input saves less than
+hybrid laptop CPUs (2 performance + 8 efficiency cores), where it took the full folder from
+10.1 to 3.9 min (2.6×); on a 4-vCPU VM it is 1.4×. 4, 6 and 8 workers were within noise on the
+laptop. Results are identical either way. A smaller detector input saves less than
 it costs: `--det-size 320` cuts detection to 35 ms but loses a third of the (small) faces.
 
 ## Install
