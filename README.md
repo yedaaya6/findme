@@ -54,7 +54,7 @@ ImageSource ──bytes──▶ decode (EXIF-rotate, ≤1600 px) ──▶ Embe
 | Listing a 674-photo public Drive folder (API key) | ~1.2 s |
 | Scan, originals via `alt=media` (12 MB, 5700×3800 JPEGs), 48 photos, 4-core CPU | 38.5 s (0.8 s/photo, 584 MB downloaded, 213 faces) |
 | Re-run of the same scan (everything cached) | 1.2 s, of which almost all is the Drive listing |
-| `thumbnailLink=s1600` with an API key | pending verification (`scripts/check_thumbnails.py`) |
+| `thumbnailLink=s1600` with an API key, public folder | works (5/5 files): 300–520 KB vs 11.6–18.9 MB originals (25–40× less data), 0.7–0.9 s each, unthrottled single requests |
 
 ## Install
 
