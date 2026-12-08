@@ -50,3 +50,11 @@ def make_zip(tmp_path):
             path.write_bytes(bytes(raw))
         return path
     return _make
+
+
+@pytest.fixture(autouse=True)
+def _isolated_data_dir(tmp_path, monkeypatch):
+    """Never touch the real per-user data folder from tests."""
+    monkeypatch.setenv("FINDME_HOME", str(tmp_path / "findme-home"))
+    monkeypatch.delenv("FINDME_DRIVE_API_KEY", raising=False)
+    monkeypatch.chdir(tmp_path)

@@ -26,10 +26,15 @@ def _progress(done: int, total: int, name: str) -> None:
 
 
 def _common(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--cache", default=None, help="SQLite cache path (default .findme/cache.sqlite)")
+    p.add_argument("--cache", default=None,
+                   help="SQLite cache path (default: cache.sqlite in the per-user data folder, "
+                        "see `findme where`)")
     p.add_argument("--max-side", type=_max_side, default=1600,
                    help="downscale images to this long side before detection ('full' = none)")
     p.add_argument("--det-size", type=int, default=640, help="SCRFD detector input size")
+    p.add_argument("--model", choices=["cascade", "accurate", "fast"], default="cascade",
+                   help="cascade: fast model for every face, ArcFace R50 for candidates "
+                        "(default); accurate: R50 for every face; fast: small models only")
     p.add_argument("--mode", choices=["auto", "thumb", "original"], default="auto",
                    help="Drive download: 1600px thumbnail, original file, or thumbnail w/ fallback")
     p.add_argument("--workers", type=int, default=24, help="concurrent Drive downloads")
@@ -47,7 +52,7 @@ def _open(args):
         kwargs = {"mode": args.mode, "workers": args.workers,
                   "thumb_size": args.max_side or 1600}
     source = open_source(args.source, api_key=args.api_key, **kwargs)
-    return source, make_embedder(det_size=args.det_size), Cache(args.cache)
+    return source, make_embedder(args.model, det_size=args.det_size), Cache(args.cache)
 
 
 def cmd_scan(args) -> int:
@@ -67,7 +72,7 @@ def cmd_scan(args) -> int:
 
 
 def cmd_search(args) -> int:
-    from findme.matching import rank_images
+    from findme.matching import rank
     from findme.pipeline import embed_references, embedder_key, scan
 
     source, embedder, cache = _open(args)
@@ -82,7 +87,9 @@ def cmd_search(args) -> int:
             return 2
         t0 = time.perf_counter()
         table = cache.face_table(source.source_id, embedder_key(embedder, args.max_side))
-        ranked = rank_images(table, refs.embeddings, args.strategy)
+        ekey = embedder_key(embedder, args.max_side)
+        ranked = rank(table, refs, args.strategy, cache=cache, embedder=embedder,
+                      embedder_key=ekey)
         match_ms = (time.perf_counter() - t0) * 1000
         hits = [m for m in ranked if m.score >= args.threshold]
         if getattr(source, "stats", None):
@@ -136,7 +143,7 @@ def cmd_eval(args) -> int:
     from findme.matching import STRATEGIES
     from findme.sources import open_source
 
-    embedder = make_embedder(det_size=args.det_size)
+    embedder = make_embedder(args.model, det_size=args.det_size)
     cache = Cache(args.cache)
     sides = [_max_side(s) for s in args.sides.split(",")] if args.sides else [args.max_side]
     rows = []
@@ -187,9 +194,23 @@ def cmd_serve(args) -> int:
 
     from findme.web.app import create_app
 
-    app = create_app(cache_path=args.cache, det_size=args.det_size, max_side=args.max_side)
+    if not args.no_browser:
+        import threading
+        import webbrowser
+
+        threading.Timer(1.5, webbrowser.open, [f"http://{args.host}:{args.port}"]).start()
+    app = create_app(cache_path=args.cache, det_size=args.det_size, max_side=args.max_side,
+                     model=args.model)
     print(f"findme UI on http://{args.host}:{args.port}")
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    return 0
+
+
+def cmd_where(args) -> int:
+    from findme.config import data_dir, settings_path
+
+    print("data folder:", data_dir())
+    print("settings:   ", settings_path())
     return 0
 
 
@@ -232,12 +253,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--api-key", default=None)
     s.set_defaults(func=cmd_drive_check)
 
+    s = sub.add_parser("where", help="show where the cache, references and settings live")
+    s.set_defaults(func=cmd_where)
+
     s = sub.add_parser("serve", help="local web UI")
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8000)
     s.add_argument("--cache", default=None)
     s.add_argument("--det-size", type=int, default=640)
     s.add_argument("--max-side", type=_max_side, default=1600)
+    s.add_argument("--model", choices=["cascade", "accurate", "fast"], default="cascade")
+    s.add_argument("--no-browser", action="store_true", help="don't open the browser")
     s.set_defaults(func=cmd_serve)
     return p
 

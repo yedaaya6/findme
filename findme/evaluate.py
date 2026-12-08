@@ -18,7 +18,7 @@ import numpy as np
 
 from findme.cache import Cache
 from findme.embedder import Embedder
-from findme.matching import STRATEGIES, rank_images
+from findme.matching import STRATEGIES, rank
 from findme.pipeline import embed_references, embedder_key, scan
 from findme.sources.base import ImageSource, SourceError
 from findme.sources.local import LocalFolderSource
@@ -155,7 +155,9 @@ def run_eval(source: ImageSource, refs_dir: str, embedder: Embedder, cache: Cach
     curves = []
     all_scores: dict[str, np.ndarray] = {}
     for strat in strategies:
-        ranked = {m.stable_id: m.score for m in rank_images(table, refs.embeddings, strat)}
+        ranked = {m.stable_id: m.score for m in rank(
+            table, refs, strat, cache=cache, embedder=embedder,
+            embedder_key=embedder_key(embedder, max_side))}
         scores = np.array([ranked.get(sid, -np.inf) for sid in labelled_ids], dtype=np.float64)
         thr, prec, rec = pr_curve(scores, y)
         ap = average_precision(prec, rec)

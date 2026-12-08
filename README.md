@@ -7,6 +7,20 @@ slider, a box around the matched face, links back to Drive, and a ZIP download o
 > Status: v1 in progress. Evaluation numbers on a real hand-labelled set are pending; the
 > numbers below are pipeline benchmarks, not accuracy claims.
 
+## Quick start (no programming needed)
+
+**Windows**
+1. Install [Python 3.10+](https://www.python.org/downloads/) (tick "Add python.exe to PATH").
+2. Download this project (green **Code** button → **Download ZIP**) and unzip it.
+3. Double-click **`install-windows.bat`** once (a few minutes), then **`findme.bat`** whenever
+   you want to use it. The page opens in your browser.
+
+**macOS / Linux:** run `./findme.sh` (it installs itself the first time).
+
+In the page: upload a few photos of yourself (group photos are fine), then paste a public Google
+Drive folder link or upload a ZIP/RAR of photos. Drive links need a free Google API key the first
+time; the page explains how to get one and remembers it. Everything runs on your computer.
+
 ## How it works
 
 ```
@@ -38,6 +52,15 @@ ImageSource ──bytes──▶ decode (EXIF-rotate, ≤1600 px) ──▶ Embe
   contributes the face closest to the (refined) centroid. Photos you're not in are skipped, and
   if another person appears in as many photos as you (a partner, say), the UI asks you to click
   your face once. Manual picks are stored in the reference folder's `.choices.json`.
+- **Two-stage recognition (default `--model cascade`):** profiling the event folder below
+  showed ~80% of the time in the ArcFace R50 network (~80 ms per face on a CPU, 9 faces per
+  photo) and only ~11% in detection. So every face first gets a MobileFaceNet embedding
+  (~6 ms), and only faces scoring ≥ 0.25 against your references (a few percent) get R50, computed
+  from the aligned crop stored in the cache, so nothing is downloaded twice. Same 24 matches as R50
+  on every face, scores within 0.015, 3.5× faster. `--model accurate` runs R50 on every face.
+- **GPU when available:** onnxruntime's CUDA (NVIDIA), DirectML (any Windows GPU:
+  `pip uninstall onnxruntime && pip install onnxruntime-directml`) or CoreML providers are picked
+  automatically; otherwise the CPU.
 - **Cache:** SQLite keyed by `stable_id` (Drive file id + `modifiedTime` + download variant, or
   archive SHA-256 + member path) and embedder settings. Stores normalized face boxes and
   embeddings.
@@ -62,9 +85,17 @@ Real event folder: 674 public Drive photos (11–19 MB originals, ~5700×3800), 
 | Picking the user's face in the 8 reference photos (4 with other people) | 8 / 8 correct |
 | Scan of originals via `alt=media` instead (cloud VM, 4 vCPU) | ~0.8–1.1 s/photo, 13 MB downloaded per photo |
 
-Next speed levers, to be measured against accuracy with `findme eval`: a smaller detector input
-(`--det-size 480`), downscaling further (`--max-side 1024`, risks small faces in group shots), and
-`onnxruntime-directml` to run on the integrated GPU.
+Where the time goes (per photo, 1600 px, 4 vCPU, 9 faces per photo on average):
+
+| Stage | `accurate` | `cascade` |
+|---|---|---|
+| decode | 23 ms | 23 ms |
+| SCRFD-10G detection (640) | 104 ms | 104 ms |
+| recognition | 764 ms (R50, every face) | ~55 ms (MobileFaceNet) + R50 for candidates only |
+
+64-photo sample from the event folder (24 matches), cold cache: `accurate` 69 s, `cascade` 20 s
+(3.5×), identical match set, max score difference 0.015. A smaller detector input saves less than
+it costs: `--det-size 320` cuts detection to 35 ms but loses a third of the (small) faces.
 
 ## Install
 
@@ -78,8 +109,8 @@ Windows (PowerShell): `python` may be the Microsoft Store stub; use `py -m venv 
 `.venv\Scripts\pip install -e .` and run `.venv\Scripts\findme ...`. `insightface` installs
 from a prebuilt wheel.
 
-The cache defaults to `.findme/cache.sqlite` in the current folder. Pass the same `--cache` path
-to `scan`, `search`, `eval` and `serve` to reuse earlier scans.
+The cache lives in the per-user data folder (`findme where`), so scans are reused whichever folder
+you start from.
 
 The InsightFace weights (~280 MB) download on first use to `~/.insightface`. They are licensed
 for non-commercial research use only.
@@ -106,8 +137,11 @@ findme serve
 findme drive-check "https://drive.google.com/drive/folders/<id>"
 ```
 
-Useful options: `--max-side 1600|full` (detector input resolution), `--det-size 640|1024`,
-`--mode auto|thumb|original` (Drive download), `--limit N` (benchmark on a subset).
+Useful options: `--model cascade|accurate|fast`, `--max-side 1600|full` (detector input
+resolution), `--det-size 640|1024`, `--mode auto|thumb|original` (Drive download), `--limit N`
+(benchmark on a subset). `findme where` prints the per-user data folder (cache, references,
+settings): `%LOCALAPPDATA%\findme` on Windows, `~/Library/Application Support/findme` on macOS,
+`~/.local/share/findme` on Linux, or `$FINDME_HOME`.
 
 ## Evaluation
 

@@ -9,7 +9,6 @@ Two download modes:
 from __future__ import annotations
 
 import io
-import os
 import random
 import re
 import tempfile
@@ -52,23 +51,14 @@ def parse_drive_id(url: str) -> str:
 
 
 def get_api_key(api_key: str | None = None) -> str:
-    key = api_key or os.environ.get("FINDME_DRIVE_API_KEY") or _read_dotenv("FINDME_DRIVE_API_KEY")
+    from findme.config import KEY_NAME, get_setting
+
+    key = api_key or get_setting(KEY_NAME)
     if not key:
-        raise SourceError("A Google Drive API key is required: set FINDME_DRIVE_API_KEY "
-                          "in the environment or in a .env file (see .env.example)")
+        raise SourceError("A Google Drive API key is needed for Drive links: paste it in the "
+                          "web page's settings, or set FINDME_DRIVE_API_KEY (see README). "
+                          "ZIP/RAR archives work without one.")
     return key
-
-
-def _read_dotenv(name: str) -> str | None:
-    try:
-        with open(".env", encoding="utf-8") as f:
-            for line in f:
-                k, _, v = line.strip().partition("=")
-                if k.strip() == name and v.strip():
-                    return v.strip().strip('"').strip("'")
-    except OSError:
-        pass
-    return None
 
 
 class DriveClient:

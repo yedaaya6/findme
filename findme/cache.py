@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS faces (
     x1 REAL, y1 REAL, x2 REAL, y2 REAL,
     det_score   REAL,
     embedding   BLOB NOT NULL,
+    crop        BLOB,          -- aligned face crop (cascade embedders), for stage-2 re-embedding
+    embedding2  BLOB,          -- stage-2 embedding, filled lazily for candidate faces
     PRIMARY KEY (stable_id, embedder, face_idx)
 );
 -- which images belong to which source (Drive folder / archive), for searching a scan later
@@ -67,7 +69,9 @@ class FaceTable:
 
 
 def default_cache_path() -> Path:
-    return Path(".findme") / "cache.sqlite"
+    from findme.config import data_dir
+
+    return data_dir() / "cache.sqlite"
 
 
 class Cache:
@@ -77,6 +81,10 @@ class Cache:
         self._db = sqlite3.connect(self.path, check_same_thread=False)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
+        cols = {r[1] for r in self._db.execute("PRAGMA table_info(faces)")}
+        for col in ("crop", "embedding2"):  # caches created before the cascade existed
+            if col not in cols:
+                self._db.execute(f"ALTER TABLE faces ADD COLUMN {col} BLOB")
         self._lock = threading.Lock()
 
     def close(self) -> None:
@@ -101,18 +109,42 @@ class Cache:
             self._db.execute("INSERT OR REPLACE INTO images VALUES (?,?,?,?,?,?,?)",
                              (stable_id, embedder, w, h, len(faces), error, time.time()))
             self._db.executemany(
-                "INSERT INTO faces VALUES (?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO faces VALUES (?,?,?,?,?,?,?,?,?,?,NULL)",
                 [(stable_id, embedder, i, *f.box, f.det_score,
-                  np.asarray(f.embedding, dtype=np.float32).tobytes())
+                  np.asarray(f.embedding, dtype=np.float32).tobytes(), f.crop)
                  for i, f in enumerate(faces)])
 
     def get_faces(self, stable_id: str, embedder: str) -> list[Face]:
         with self._lock:
             rows = self._db.execute(
-                "SELECT x1,y1,x2,y2,det_score,embedding FROM faces WHERE stable_id=? AND "
+                "SELECT x1,y1,x2,y2,det_score,embedding,crop FROM faces WHERE stable_id=? AND "
                 "embedder=? ORDER BY face_idx", (stable_id, embedder)).fetchall()
-        return [Face((r[0], r[1], r[2], r[3]), r[4], np.frombuffer(r[5], dtype=np.float32))
+        return [Face((r[0], r[1], r[2], r[3]), r[4], np.frombuffer(r[5], dtype=np.float32), r[6])
                 for r in rows]
+
+    def stage2(self, keys: list[tuple[str, int]], embedder: str
+               ) -> tuple[dict[tuple[str, int], np.ndarray], dict[tuple[str, int], bytes]]:
+        """For (stable_id, face_idx) keys: cached stage-2 embeddings, and crops of the rest."""
+        embs, crops = {}, {}
+        with self._lock:
+            for sid, idx in keys:
+                row = self._db.execute(
+                    "SELECT embedding2, crop FROM faces WHERE stable_id=? AND embedder=? AND "
+                    "face_idx=?", (sid, embedder, int(idx))).fetchone()
+                if row is None:
+                    continue
+                if row[0] is not None:
+                    embs[(sid, idx)] = np.frombuffer(row[0], dtype=np.float32)
+                elif row[1] is not None:
+                    crops[(sid, idx)] = row[1]
+        return embs, crops
+
+    def put_stage2(self, embedder: str, items: dict[tuple[str, int], np.ndarray]) -> None:
+        with self._lock, self._db:
+            self._db.executemany(
+                "UPDATE faces SET embedding2=? WHERE stable_id=? AND embedder=? AND face_idx=?",
+                [(np.asarray(e, dtype=np.float32).tobytes(), sid, embedder, int(idx))
+                 for (sid, idx), e in items.items()])
 
     def record_source(self, source_id: str, items: list[tuple[str, str, str | None]]) -> None:
         """Replace the item list of a source with (stable_id, display_name, link) rows."""

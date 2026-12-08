@@ -76,3 +76,42 @@ def test_feedback_roundtrip(tmp_path):
     c.set_feedback("y", 1, False)
     c.set_feedback("y", 1, None)
     assert c.feedback() == {("x", 0): True}
+
+
+def test_cascade_rescoring_uses_stage2_for_candidates_only(tmp_path):
+    from findme.embedder import Embedder, Face
+    from findme.matching import score_table
+
+    class Cascade(Embedder):
+        name, dim, has_rerank = "cas", 2, True
+
+        def __init__(self):
+            self.reranked = 0
+
+        def detect_and_embed(self, rgb):
+            return []
+
+        def rerank(self, crops):
+            self.reranked += len(crops)
+            # stage 2 "sees" identity in the crop byte: b"me" -> [1, 0], else [0, 1]
+            return np.array([[1.0, 0.0] if c == b"me" else [0.0, 1.0] for c in crops],
+                            dtype=np.float32)
+
+    cache = Cache(tmp_path / "c.sqlite")
+    s1 = l2norm(np.array([[1, 0.2], [0.9, 0.5], [0, 1]], dtype=np.float32))
+    cache.put("a", "cas", [Face((0, 0, 1, 1), 0.9, s1[0], b"me")])
+    cache.put("b", "cas", [Face((0, 0, 1, 1), 0.9, s1[1], b"other")])
+    cache.put("c", "cas", [Face((0, 0, 1, 1), 0.9, s1[2], b"me")])  # stage 1 too far: skipped
+    cache.record_source("src", [("a", "a", None), ("b", "b", None), ("c", "c", None)])
+    table = cache.face_table("src", "cas")
+
+    class Refs:
+        embeddings = np.array([[1.0, 0.0]], dtype=np.float32)
+        embeddings2 = np.array([[1.0, 0.0]], dtype=np.float32)
+
+    emb = Cascade()
+    sc = score_table(table, Refs(), cache=cache, embedder=emb, embedder_key="cas")
+    assert sc[0] == pytest.approx(1.0) and sc[1] == pytest.approx(0.0)  # re-scored
+    assert sc[2] < 0.25 and emb.reranked == 2
+    score_table(table, Refs(), cache=cache, embedder=emb, embedder_key="cas")
+    assert emb.reranked == 2  # stage-2 embeddings were cached

@@ -16,9 +16,10 @@ from fastapi.responses import FileResponse, StreamingResponse
 from PIL import Image
 from pydantic import BaseModel
 
+from findme import config
 from findme.cache import Cache
 from findme.embedder import Embedder, decode_image, make_embedder
-from findme.matching import STRATEGIES, rank_images
+from findme.matching import STRATEGIES, rank
 from findme.pipeline import embed_references, embedder_key, save_choice, scan
 from findme.sources import ImageSource, SourceError, open_source
 from findme.sources.base import ItemRef, is_image_name
@@ -40,6 +41,12 @@ class Job:
     source_id: str | None = None
     started: float = field(default_factory=time.time)
     summary: dict | None = None
+    eta_seconds: float | None = None
+    _base: tuple[float, int] | None = None   # (time, done) when uncached work started
+
+
+class Settings(BaseModel):
+    drive_api_key: str
 
 
 class Choice(BaseModel):
@@ -54,8 +61,9 @@ class Feedback(BaseModel):
 
 
 def create_app(cache_path: str | None = None, det_size: int = 640, max_side: int | None = 1600,
-               data_dir: str | Path = ".findme", embedder: Embedder | None = None) -> FastAPI:
-    data_dir = Path(data_dir)
+               model: str = "cascade",
+               data_dir: str | Path | None = None, embedder: Embedder | None = None) -> FastAPI:
+    data_dir = Path(data_dir) if data_dir else config.data_dir()
     uploads = data_dir / "uploads"
     previews = data_dir / "previews"
     refs_dir = data_dir / "refs"
@@ -68,7 +76,7 @@ def create_app(cache_path: str | None = None, det_size: int = 640, max_side: int
 
     def get_embedder() -> Embedder:
         if state["embedder"] is None:
-            state["embedder"] = make_embedder(det_size=det_size)
+            state["embedder"] = make_embedder(model, det_size=det_size)
         return state["embedder"]
 
     def ekey() -> str:
@@ -92,6 +100,12 @@ def create_app(cache_path: str | None = None, det_size: int = 640, max_side: int
 
                 def progress(done, total, name):
                     job.done, job.total, job.current = done, total, name
+                    now = time.time()
+                    if job._base is None:
+                        job._base = (now, done)  # first call: cached images already counted
+                    elif done > job._base[1]:
+                        rate = (now - job._base[0]) / (done - job._base[1])
+                        job.eta_seconds = round(rate * (total - done))
 
                 st = scan(source, get_embedder(), cache, max_side=max_side, progress=progress,
                           on_image=save_preview)
@@ -133,7 +147,7 @@ def create_app(cache_path: str | None = None, det_size: int = 640, max_side: int
         job = state["jobs"].get(job_id)
         if not job:
             raise HTTPException(404, "no such job")
-        return job.__dict__
+        return {k: v for k, v in job.__dict__.items() if not k.startswith("_")}
 
     def refs_state() -> dict:
         with model_lock:
@@ -151,6 +165,19 @@ def create_app(cache_path: str | None = None, det_size: int = 640, max_side: int
         if p.name != name or not p.is_file() or not is_image_name(p.name):
             raise HTTPException(404, "no such reference photo")
         return p
+
+    @app.get("/api/settings")
+    def get_settings():
+        return {"has_drive_key": bool(config.get_setting(config.KEY_NAME)),
+                "data_dir": str(data_dir)}
+
+    @app.post("/api/settings")
+    def save_settings(s: Settings):
+        key = s.drive_api_key.strip()
+        if not key.startswith("AIza") or len(key) < 30:
+            raise HTTPException(400, "That doesn't look like a Google API key (starts with AIza)")
+        config.set_setting(config.KEY_NAME, key)
+        return get_settings()
 
     @app.get("/api/refs")
     def list_refs():
@@ -193,7 +220,8 @@ def create_app(cache_path: str | None = None, det_size: int = 640, max_side: int
             raise HTTPException(400, "Upload at least one reference photo with a visible face")
         t0 = time.perf_counter()
         table = cache.face_table(source_id, ekey())
-        ranked = rank_images(table, refs.embeddings, strategy)
+        ranked = rank(table, refs, strategy, cache=cache, embedder=get_embedder(),
+                      embedder_key=ekey())
         ms = (time.perf_counter() - t0) * 1000
         fb = cache.feedback()
         return {
@@ -233,7 +261,8 @@ def create_app(cache_path: str | None = None, det_size: int = 640, max_side: int
         with model_lock:
             refs = embed_references(LocalFolderSource(refs_dir), get_embedder(), cache, max_side)
         table = cache.face_table(source_id, ekey())
-        hits = [m for m in rank_images(table, refs.embeddings, strategy) if m.score >= threshold]
+        hits = [m for m in rank(table, refs, strategy, cache=cache, embedder=get_embedder(),
+                                embedder_key=ekey()) if m.score >= threshold]
         fb = cache.feedback()
         hits = [m for m in hits if fb.get((m.stable_id, m.face_idx)) is not False]
         item_refs = [ItemRef(m.stable_id, m.name, m.link) for m in hits]

@@ -49,9 +49,42 @@ class ImageMatch:
     box: tuple[float, float, float, float]      # its normalized box
 
 
-def rank_images(table: FaceTable, refs: np.ndarray, strategy: str = "max") -> list[ImageMatch]:
+CANDIDATE = 0.25  # stage-1 (MobileFaceNet) score above which a face gets the stage-2 model
+
+
+def score_table(table: FaceTable, refs, strategy: str = "max", *, cache=None, embedder=None,
+                embedder_key: str | None = None, candidate: float = CANDIDATE) -> np.ndarray:
+    """Final score of every face in ``table``.
+
+    ``refs`` is an array of reference embeddings, or a ``References`` object. With a cascade
+    embedder, faces whose stage-1 score is >= ``candidate`` are re-scored with stage-2
+    embeddings (computed from cached crops on first use, then cached). Faces below the bar
+    keep their stage-1 score, which is below any useful threshold anyway.
+    """
+    ref1 = getattr(refs, "embeddings", refs)
+    ref2 = getattr(refs, "embeddings2", None)
+    scores = face_scores(table.embeddings, ref1, strategy)
+    if ref2 is None or len(ref2) == 0 or cache is None or not getattr(embedder, "has_rerank", 0):
+        return scores
+    cand = np.nonzero(scores >= candidate)[0]
+    keys = [(table.stable_ids[i], int(table.face_idx[i])) for i in cand]
+    embs, crops = cache.stage2(keys, embedder_key)
+    if crops:
+        new = dict(zip(crops, embedder.rerank(list(crops.values()))))
+        cache.put_stage2(embedder_key, new)
+        embs.update(new)
+    out = scores.copy()
+    for i, key in zip(cand, keys):
+        if key in embs:
+            out[i] = face_scores(embs[key][None, :], ref2, strategy)[0]
+    return out
+
+
+def rank_images(table: FaceTable, refs, strategy: str = "max",
+                scores: np.ndarray | None = None) -> list[ImageMatch]:
     """One entry per image that has at least one face, sorted by best face score."""
-    scores = face_scores(table.embeddings, refs, strategy)
+    if scores is None:
+        scores = face_scores(table.embeddings, getattr(refs, "embeddings", refs), strategy)
     best: dict[str, int] = {}
     for i, sid in enumerate(table.stable_ids):
         j = best.get(sid)
@@ -62,3 +95,11 @@ def rank_images(table: FaceTable, refs: np.ndarray, strategy: str = "max") -> li
            for sid, i in best.items()]
     out.sort(key=lambda m: -m.score)
     return out
+
+
+def rank(table: FaceTable, refs, strategy: str = "max", *, cache=None, embedder=None,
+         embedder_key: str | None = None) -> list[ImageMatch]:
+    """score_table + rank_images: the one call the CLI, web UI and eval use."""
+    scores = score_table(table, refs, strategy, cache=cache, embedder=embedder,
+                         embedder_key=embedder_key)
+    return rank_images(table, refs, strategy, scores=scores)

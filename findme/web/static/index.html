@@ -87,6 +87,18 @@
     </section>
     <section class="panel">
       <h2>2. Photos to search</h2>
+      <div id="keyBox" class="panel" hidden style="margin:0 0 12px;padding:12px">
+        <div class="muted" style="margin-bottom:8px">Drive links need a free Google API key
+          (one time). <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com"
+          target="_blank" rel="noopener">Enable the Drive API</a>, then
+          <a href="https://console.cloud.google.com/apis/credentials" target="_blank"
+          rel="noopener">create an API key</a> and paste it here. ZIP/RAR archives work without one.</div>
+        <div class="row">
+          <input type="text" id="apiKey" placeholder="AIza...">
+          <button class="secondary" id="saveKey">Save key</button>
+        </div>
+        <div id="keyMsg" class="muted"></div>
+      </div>
       <div class="row">
         <input type="text" id="url" placeholder="https://drive.google.com/drive/folders/...">
         <button id="scanUrl">Scan link</button>
@@ -205,8 +217,9 @@ async function poll(id) {
     history.replaceState(null, "", "#source=" + encodeURIComponent(sourceId));
     await loadResults();
   } else {
+    const eta = j.eta_seconds == null ? "" : ` · about ${fmtTime(j.eta_seconds)} left`;
     $("jobMsg").textContent = j.state === "listing" ? "Listing photos..." :
-      `Scanning ${j.done}/${j.total} ${j.current}`;
+      `Scanning ${j.done}/${j.total}${eta}`;
   }
 }
 
@@ -253,10 +266,27 @@ async function fb(stableId, faceIdx, isMe) {
   r.feedback = value; render();
 }
 
+function fmtTime(s) {
+  return s < 60 ? `${Math.max(1, Math.round(s))} s` : `${Math.round(s / 60)} min`;
+}
+
+async function loadSettings() {
+  const st = await api("/api/settings");
+  $("keyBox").hidden = st.has_drive_key;
+}
+$("saveKey").onclick = async () => {
+  try {
+    await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ drive_api_key: $("apiKey").value }) });
+    $("apiKey").value = ""; $("keyBox").hidden = true;
+  } catch (e) { $("keyMsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+};
+
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+loadSettings();
 $("thr").oninput = render;
 $("strategy").onchange = loadResults;
 loadRefs();

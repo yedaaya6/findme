@@ -92,6 +92,7 @@ class References:
     names: list[str]                  # the photos those embeddings come from
     warnings: list[str]
     resolution: Resolution | None = None
+    embeddings2: np.ndarray | None = None  # stage-2 embeddings (cascade embedders)
 
 
 CHOICES_FILE = ".choices.json"  # manual "this face is me" picks, stored next to the photos
@@ -148,13 +149,18 @@ def embed_references(source: ImageSource | str, embedder: Embedder, cache: Cache
         faces_per_photo.append(faces)
 
     res = resolve_references(names, faces_per_photo, overrides)
-    embs, used = [], []
+    embs, used, crops = [], [], []
     for c in res.choices:
         if c.chosen is None:
             warnings.append(f"{c.name}: {c.how}, skipped")
         else:
             embs.append(c.faces[c.chosen].embedding)
+            crops.append(c.faces[c.chosen].crop)
             used.append(c.name)
     warnings += res.notes
     dim = getattr(embedder, "dim", 512)
-    return References(np.array(embs, dtype=np.float32).reshape(-1, dim), used, warnings, res)
+    emb2 = None
+    if getattr(embedder, "has_rerank", False) and crops and all(crops):
+        emb2 = embedder.rerank(crops)
+    return References(np.array(embs, dtype=np.float32).reshape(-1, dim), used, warnings, res,
+                      emb2)

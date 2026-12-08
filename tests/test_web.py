@@ -50,3 +50,15 @@ def test_bad_inputs(tmp_path, fake_embedder):
     assert c.post("/api/scan", data={"url": ""}).status_code == 400
     r = c.post("/api/scan", files={"archive": ("x.exe", b"MZ", "application/octet-stream")})
     assert r.status_code == 400
+
+
+def test_settings_store_key_in_data_dir(tmp_path, fake_embedder):
+    from findme import config
+
+    c = TestClient(create_app(embedder=fake_embedder))
+    assert c.get("/api/settings").json()["has_drive_key"] is False
+    assert c.post("/api/settings", json={"drive_api_key": "nope"}).status_code == 400
+    key = "AIza" + "x" * 35
+    assert c.post("/api/settings", json={"drive_api_key": key}).json()["has_drive_key"]
+    assert config.get_setting(config.KEY_NAME) == key
+    assert config.settings_path().parent == tmp_path / "findme-home"
