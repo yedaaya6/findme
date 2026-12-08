@@ -18,7 +18,7 @@ import numpy as np
 
 from findme.cache import Cache
 from findme.embedder import Embedder
-from findme.matching import STRATEGIES, rank
+from findme.matching import DEFAULT_K, STRATEGIES, adaptive_threshold, rank
 from findme.pipeline import embed_references, embedder_key, scan
 from findme.sources.base import ImageSource, SourceError
 from findme.sources.local import LocalFolderSource
@@ -154,10 +154,12 @@ def run_eval(source: ImageSource, refs_dir: str, embedder: Embedder, cache: Cach
     }
     curves = []
     all_scores: dict[str, np.ndarray] = {}
+    face_sc_by = {}
     for strat in strategies:
-        ranked = {m.stable_id: m.score for m in rank(
+        ranked_list, face_sc_by[strat] = rank(
             table, refs, strat, cache=cache, embedder=embedder,
-            embedder_key=embedder_key(embedder, max_side))}
+            embedder_key=embedder_key(embedder, max_side), with_scores=True)
+        ranked = {m.stable_id: m.score for m in ranked_list}
         scores = np.array([ranked.get(sid, -np.inf) for sid in labelled_ids], dtype=np.float64)
         thr, prec, rec = pr_curve(scores, y)
         ap = average_precision(prec, rec)
@@ -172,9 +174,26 @@ def run_eval(source: ImageSource, refs_dir: str, embedder: Embedder, cache: Cach
     best = max(report["strategies"], key=lambda s: report["strategies"][s]["average_precision"])
     report["best_strategy"] = best
     c = report["strategies"][best]["chosen"]
-    report["summary"] = (f"found {c['found']} of {c['of']} photos of me with "
-                         f"{c['false_matches']} false matches (threshold {c['threshold']:.3f}, "
-                         f"{best} strategy, {c['rule']})")
+
+    # Label-free per-folder threshold (what users get by default) at several k. Unlike the
+    # "chosen" threshold above, which is fit on these labels (an optimistic upper bound),
+    # this one never sees the labels, so it is an honest estimate for a new folder.
+    best_scores = all_scores[best]
+    report["adaptive"] = []
+    for k in (4.0, 5.0, 6.0, 7.0, 8.0, 9.0):
+        a = adaptive_threshold(face_sc_by[best], k=k)
+        pred = best_scores >= a["threshold"]
+        tp, fp = int((pred & y).sum()), int((pred & ~y).sum())
+        report["adaptive"].append({
+            "k": k, "threshold": a["threshold"], "found": tp, "of": int(y.sum()),
+            "false_matches": fp, "precision": round(tp / max(tp + fp, 1), 4),
+            "recall": round(tp / max(int(y.sum()), 1), 4)})
+    d = next(a for a in report["adaptive"] if a["k"] == DEFAULT_K)
+    report["summary"] = (
+        f"found {d['found']} of {d['of']} photos of me with {d['false_matches']} false matches "
+        f"using the automatic per-folder threshold ({d['threshold']:.3f}, k={DEFAULT_K:g}, no "
+        f"labels used); best possible fixed threshold on this set: {c['found']} of {c['of']} "
+        f"with {c['false_matches']} false matches at {c['threshold']:.3f} ({best} strategy)")
     plot_pr(curves, report, out_dir / "pr_curve.png")
     plot_scores(all_scores[best], y, report["strategies"][best]["chosen"]["threshold"], best,
                 out_dir / "scores.png")
@@ -274,6 +293,12 @@ def render_markdown(r: dict) -> str:
         lines.append(f"| {s} | {v['average_precision']:.3f} | {c['threshold']:.3f} | "
                      f"{c['precision']:.3f} | {c['recall']:.3f} | {c['found']}/{c['of']} | "
                      f"{c['false_matches']} |")
-    lines += ["", f"Threshold rule: {r['strategies'][r['best_strategy']]['chosen']['rule']}.",
+    lines += ["", "Automatic per-folder threshold (median + k x robust sd of all face scores; "
+              "no labels used):", "", "| k | threshold | precision | recall | found | "
+              "false matches |", "|---|---|---|---|---|---|"]
+    for a in r.get("adaptive", []):
+        lines.append(f"| {a['k']:g} | {a['threshold']:.3f} | {a['precision']:.3f} | "
+                     f"{a['recall']:.3f} | {a['found']}/{a['of']} | {a['false_matches']} |")
+    lines += ["", f"Fixed-threshold rule: {r['strategies'][r['best_strategy']]['chosen']['rule']}.",
               "", "![PR curve](pr_curve.png)", "", "![Score distribution](scores.png)", ""]
     return "\n".join(lines)

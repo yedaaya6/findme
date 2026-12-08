@@ -67,6 +67,16 @@ ImageSource ──bytes──▶ decode (EXIF-rotate, ≤1600 px) ──▶ Embe
 - **Matching:** each face is scored by its **max** cosine similarity to any reference; a photo's
   score is its best face. `findme eval` compares this with the similarity to the mean reference
   embedding (`centroid`) and the mean similarity (`mean`).
+- **Automatic per-folder threshold:** a fixed cut-off would not transfer between events and
+  reference sets, so the default is computed from the folder itself, without labels. Almost every
+  face in an event belongs to someone else, which shows what a stranger's score looks like for
+  *these* references; the threshold sits k robust standard deviations above that (median +
+  k·1.4826·MAD, so the few true matches don't inflate it), clamped to [0.25, 0.6]. It is the same
+  idea as z-norm score normalization in speaker verification. On the 674-photo event (4,265 faces):
+  median 0.06, robust sd 0.053, so k = 7 gives 0.43, which falls in the gap between the weakest
+  match (0.53) and the next face (0.41). The web slider starts there and can be moved; `findme eval`
+  reports precision/recall of this label-free rule for k = 4…9 next to the best fixed threshold
+  fit on the labels (an optimistic upper bound).
 - **No vector index:** brute-force numpy. Matching 16 faces takes < 1 ms; a 512-d matrix product
   over 50k faces is still milliseconds, so FAISS would add a dependency for nothing.
 
@@ -137,7 +147,8 @@ to the Drive API. The folder must be shared as "Anyone with the link".
 # scan once (cached), then search with a folder of 3-10 photos of yourself
 findme scan   "https://drive.google.com/drive/folders/<id>"
 findme search "https://drive.google.com/drive/folders/<id>" --ref my_photos/ --zip matches.zip
-findme search event_photos.zip --ref my_photos/ --threshold 0.4 --json matches.json
+findme search event_photos.zip --ref my_photos/ --json matches.json   # threshold: auto
+findme search event_photos.zip --ref my_photos/ --threshold 0.4       # or fixed
 
 # web UI on http://127.0.0.1:8000
 findme serve

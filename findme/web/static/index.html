@@ -115,6 +115,7 @@
   <section class="panel controls" id="controls" hidden>
     <div class="row">
       <label for="thr">Threshold <span class="score" id="thrVal"></span></label>
+      <button class="secondary" id="useSuggested" title="" style="padding:3px 8px;font-size:12px">suggested</button>
       <input type="range" id="thr" min="0" max="1" step="0.005" value="0.35">
       <select id="strategy" aria-label="matching strategy">
         <option value="max">max over refs</option>
@@ -131,7 +132,7 @@
 
 <script>
 const $ = (id) => document.getElementById(id);
-let sourceId = null, results = [], pollTimer = null;
+let sourceId = null, results = [], pollTimer = null, suggested = null, userMovedSlider = false;
 
 async function api(path, opts = {}) {
   const r = await fetch(path, opts);
@@ -227,6 +228,11 @@ async function loadResults() {
   try {
     const r = await api(`/api/results?source_id=${encodeURIComponent(sourceId)}&strategy=${$("strategy").value}`);
     results = r.results;
+    suggested = r.suggested;
+    $("useSuggested").textContent = `suggested ${suggested.threshold.toFixed(2)}`;
+    $("useSuggested").title = suggested.rule + (suggested.median == null ? "" :
+      ` (median ${suggested.median}, robust sd ${suggested.robust_sd}): computed from this folder, no labels needed`);
+    if (!userMovedSlider) $("thr").value = suggested.threshold;
     $("controls").hidden = false;
     $("count").dataset.extra = `${r.n_images} photos, ${r.n_faces} faces, matched in ${r.match_ms} ms`;
     render();
@@ -287,7 +293,8 @@ function esc(s) {
 }
 
 loadSettings();
-$("thr").oninput = render;
+$("thr").oninput = () => { userMovedSlider = true; render(); };
+$("useSuggested").onclick = () => { if (suggested) { $("thr").value = suggested.threshold; userMovedSlider = false; render(); } };
 $("strategy").onchange = loadResults;
 loadRefs();
 // #source=<id> reopens the results of an earlier scan (handy for bookmarks and screenshots)

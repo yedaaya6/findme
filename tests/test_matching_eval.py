@@ -115,3 +115,15 @@ def test_cascade_rescoring_uses_stage2_for_candidates_only(tmp_path):
     assert sc[2] < 0.25 and emb.reranked == 2
     score_table(table, Refs(), cache=cache, embedder=emb, embedder_key="cas")
     assert emb.reranked == 2  # stage-2 embeddings were cached
+
+
+def test_adaptive_threshold_sits_above_impostors():
+    from findme.matching import adaptive_threshold
+
+    rng = np.random.default_rng(0)
+    impostors = rng.normal(0.06, 0.05, 4000)
+    genuine = rng.uniform(0.5, 0.8, 30)
+    a = adaptive_threshold(np.r_[impostors, genuine], k=7)
+    assert 0.35 < a["threshold"] < 0.5
+    assert (genuine >= a["threshold"]).all() and (impostors >= a["threshold"]).mean() < 1e-3
+    assert adaptive_threshold(np.array([0.1, 0.9]))["threshold"] == 0.35  # too few faces

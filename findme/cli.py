@@ -9,7 +9,6 @@ import time
 import zipfile
 from pathlib import Path
 
-DEFAULT_THRESHOLD = 0.35  # replace with the threshold `findme eval` picks on your labelled set
 
 
 def _max_side(v: str) -> int | None:
@@ -74,7 +73,7 @@ def cmd_scan(args) -> int:
 
 
 def cmd_search(args) -> int:
-    from findme.matching import rank
+    from findme.matching import adaptive_threshold, rank
     from findme.pipeline import embed_references, embedder_key, scan
 
     source, embedder, cache = _open(args)
@@ -90,9 +89,17 @@ def cmd_search(args) -> int:
         t0 = time.perf_counter()
         table = cache.face_table(source.source_id, embedder_key(embedder, args.max_side))
         ekey = embedder_key(embedder, args.max_side)
-        ranked = rank(table, refs, args.strategy, cache=cache, embedder=embedder,
-                      embedder_key=ekey)
+        ranked, face_sc = rank(table, refs, args.strategy, cache=cache, embedder=embedder,
+                               embedder_key=ekey, with_scores=True)
         match_ms = (time.perf_counter() - t0) * 1000
+        if str(args.threshold).lower() == "auto":
+            sug = adaptive_threshold(face_sc)
+            args.threshold = sug["threshold"]
+            print(f"threshold {args.threshold:.3f}: {sug['rule']}"
+                  + (f" (median {sug['median']}, robust sd {sug['robust_sd']})"
+                     if sug["median"] is not None else ""))
+        else:
+            args.threshold = float(args.threshold)
         hits = [m for m in ranked if m.score >= args.threshold]
         if getattr(source, "stats", None):
             print("downloads:", source.stats)
@@ -229,7 +236,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("search", help="scan (cached) and list photos that match your references")
     s.add_argument("source")
     s.add_argument("--ref", required=True, help="folder with a few photos of you")
-    s.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
+    s.add_argument("--threshold", default="auto",
+                   help="a number, or 'auto' (default): computed per folder from the score "
+                        "distribution of all faces, see findme.matching.adaptive_threshold")
     s.add_argument("--strategy", choices=["max", "centroid", "mean"], default="max")
     s.add_argument("--top", type=int, default=50, help="how many matches to print")
     s.add_argument("--json", help="write matches as JSON")

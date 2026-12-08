@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from findme import config
 from findme.cache import Cache
 from findme.embedder import Embedder, decode_image, make_embedder
-from findme.matching import STRATEGIES, rank
+from findme.matching import STRATEGIES, adaptive_threshold, rank
 from findme.pipeline import embed_references, embedder_key, save_choice, scan
 from findme.sources import ImageSource, SourceError, open_source
 from findme.sources.base import ItemRef, is_image_name
@@ -220,13 +220,15 @@ def create_app(cache_path: str | None = None, det_size: int = 640, max_side: int
             raise HTTPException(400, "Upload at least one reference photo with a visible face")
         t0 = time.perf_counter()
         table = cache.face_table(source_id, ekey())
-        ranked = rank(table, refs, strategy, cache=cache, embedder=get_embedder(),
-                      embedder_key=ekey())
+        ranked, face_sc = rank(table, refs, strategy, cache=cache, embedder=get_embedder(),
+                               embedder_key=ekey(), with_scores=True)
+        suggested = adaptive_threshold(face_sc)
         ms = (time.perf_counter() - t0) * 1000
         fb = cache.feedback()
         return {
             "n_images": table.n_images, "n_faces": len(table.stable_ids),
             "n_refs": len(refs.names), "ref_warnings": refs.warnings, "match_ms": round(ms, 2),
+            "suggested": suggested,
             "results": [{
                 "stable_id": m.stable_id, "name": m.name, "link": m.link,
                 "score": round(m.score, 4), "face_idx": m.face_idx, "box": m.box,

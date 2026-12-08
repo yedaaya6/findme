@@ -98,8 +98,39 @@ def rank_images(table: FaceTable, refs, strategy: str = "max",
 
 
 def rank(table: FaceTable, refs, strategy: str = "max", *, cache=None, embedder=None,
-         embedder_key: str | None = None) -> list[ImageMatch]:
-    """score_table + rank_images: the one call the CLI, web UI and eval use."""
+         embedder_key: str | None = None, with_scores: bool = False):
+    """score_table + rank_images: the one call the CLI, web UI and eval use.
+
+    With ``with_scores`` also returns the per-face scores (for ``adaptive_threshold``).
+    """
     scores = score_table(table, refs, strategy, cache=cache, embedder=embedder,
                          embedder_key=embedder_key)
-    return rank_images(table, refs, strategy, scores=scores)
+    ranked = rank_images(table, refs, strategy, scores=scores)
+    return (ranked, scores) if with_scores else ranked
+
+
+DEFAULT_K = 7.0
+FALLBACK_THRESHOLD = 0.35
+
+
+def adaptive_threshold(face_scores_all: np.ndarray, k: float = DEFAULT_K,
+                       floor: float = 0.25, cap: float = 0.6, min_faces: int = 50) -> dict:
+    """A per-folder, per-reference-set threshold that needs no labels.
+
+    Almost every face in an event folder belongs to someone else, so the folder itself shows
+    what "a stranger's score" looks like for *these* references. The threshold is placed k
+    robust standard deviations above that impostor distribution (median + k * 1.4826 * MAD;
+    median/MAD so the few true matches don't inflate it), clamped to [floor, cap]. Same idea
+    as z-norm score normalization in speaker verification. k itself is chosen with
+    ``findme eval``.
+    """
+    s = np.asarray(face_scores_all, dtype=np.float64)
+    s = s[np.isfinite(s)]
+    if len(s) < min_faces:
+        return {"threshold": FALLBACK_THRESHOLD, "rule": f"fixed (fewer than {min_faces} faces)",
+                "k": k, "median": None, "robust_sd": None}
+    med = float(np.median(s))
+    rsd = float(1.4826 * np.median(np.abs(s - med)))
+    t = float(min(cap, max(floor, med + k * rsd)))
+    return {"threshold": round(t, 4), "rule": f"median + {k:g} x robust sd of all face scores",
+            "k": k, "median": round(med, 4), "robust_sd": round(rsd, 4)}
